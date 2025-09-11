@@ -2110,6 +2110,8 @@ class WanVideoSampler:
         if humo_audio is not None:
             humo_audio = humo_audio.to(device, dtype)
         humo_audio_neg = image_embeds.get("humo_audio_emb_neg", None)
+        if humo_audio_neg is not None:
+            humo_audio_neg = humo_audio_neg.to(device, dtype)
         humo_audio_scale = image_embeds.get("humo_audio_scale", 1.0)
         humo_image_cond = image_embeds.get("humo_image_cond", None)
         humo_image_cond_neg = image_embeds.get("humo_image_cond_neg", None)
@@ -2847,6 +2849,10 @@ class WanVideoSampler:
                         if fantasytalking_embeds is not None:
                             if not math.isclose(audio_cfg_scale[idx], 1.0):
                                 base_params['audio_proj'] = None
+                        if humo_audio_neg is not None:
+                            base_params['humo_audio'] = humo_audio_neg
+                        # if humo_image_cond_neg is not None:
+                        #     image_cond_input = humo_image_cond_neg.to(z)
                         noise_pred_uncond, cache_state_uncond = transformer(
                             [z], context=negative_embeds, clip_fea=clip_fea_neg if clip_fea_neg is not None else clip_fea,
                             y=[image_cond_input] if image_cond_input is not None else None, 

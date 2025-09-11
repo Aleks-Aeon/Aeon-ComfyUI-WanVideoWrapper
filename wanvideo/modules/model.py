@@ -592,8 +592,8 @@ class LoRALinearLayer(nn.Module):
 #region crossattn
 class WanT2VCrossAttention(WanSelfAttention):
 
-    def __init__(self, in_features, out_features, num_heads, qk_norm=True, eps=1e-6, attention_mode='sdpa'):
-        super().__init__(in_features, out_features, num_heads, qk_norm, eps)
+    def __init__(self, in_features, out_features, num_heads, kv_dim=None, qk_norm=True, eps=1e-6, attention_mode='sdpa'):
+        super().__init__(in_features, out_features, num_heads, qk_norm, eps, kv_dim=kv_dim)
         self.attention_mode = attention_mode
 
     def forward(self, x, context, grid_sizes=None, clip_embed=None, audio_proj=None, audio_scale=1.0, 
@@ -731,7 +731,7 @@ class AudioCrossAttentionWrapper(nn.Module):
     def __init__(self, in_features, out_features, num_heads, qk_norm=True, eps=1e-6, kv_dim=None):
         super().__init__()
 
-        self.audio_cross_attn = WanT2VCrossAttention(in_features, out_features, num_heads)
+        self.audio_cross_attn = WanT2VCrossAttention(in_features, out_features, num_heads, kv_dim=kv_dim)
         self.norm1_audio = WanLayerNorm(out_features, eps, elementwise_affine=True)
 
     def forward(self, x, audio, grid_sizes, humo_audio_scale=1.0):
@@ -786,7 +786,6 @@ class WanAttentionBlock(nn.Module):
                  rope_func="comfy",
                  use_motion_attn=False,
                  use_humo_audio_attn=False,
-                 kv_dim=None
                  ):
         super().__init__()
         self.dim = out_features
@@ -807,7 +806,7 @@ class WanAttentionBlock(nn.Module):
 
         # layers
         self.norm1 = WanLayerNorm(out_features, eps)
-        self.self_attn = WanSelfAttention(in_features, out_features, num_heads, qk_norm, eps, self.attention_mode, kv_dim=None)
+        self.self_attn = WanSelfAttention(in_features, out_features, num_heads, qk_norm, eps, self.attention_mode)
 
         # MTV Crafter motion attn
         if self.use_motion_attn:
@@ -1441,7 +1440,6 @@ class WanModel(torch.nn.Module):
                 audio_inject_layers=[0, 4, 8, 12, 16, 20, 24, 27, 30, 33, 36, 39],
                 zero_timestep=False,
                 humo_audio=False,
-                kv_dim=None
                 ):
         r"""
         Initialize the diffusion model backbone.
@@ -1605,7 +1603,7 @@ class WanModel(torch.nn.Module):
             self.blocks = nn.ModuleList([
                 WanAttentionBlock(cross_attn_type, self.in_features, self.out_features, ffn_dim, ffn2_dim, num_heads,
                                 qk_norm, cross_attn_norm, eps,
-                                attention_mode=self.attention_mode, rope_func=self.rope_func, use_motion_attn=(i % 4 == 0 and use_motion_attn), use_humo_audio_attn=self.humo_audio, kv_dim=kv_dim)
+                                attention_mode=self.attention_mode, rope_func=self.rope_func, use_motion_attn=(i % 4 == 0 and use_motion_attn), use_humo_audio_attn=self.humo_audio)
                 for i in range(num_layers)
             ])
         #MTV Crafter

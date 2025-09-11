@@ -26,30 +26,30 @@ def linear_interpolation_fps(features, input_fps, output_fps, output_len=None):
     return output_features.transpose(1, 2)
 
 def get_audio_emb_window(audio_emb, frame_num, frame0_idx, audio_shift=2):
-        zero_audio_embed = torch.zeros((audio_emb.shape[1], audio_emb.shape[2]), dtype=audio_emb.dtype, device=audio_emb.device)
-        zero_audio_embed_3 = torch.zeros((3, audio_emb.shape[1], audio_emb.shape[2]), dtype=audio_emb.dtype, device=audio_emb.device)  # device=audio_emb.device
-        iter_ = 1 + (frame_num - 1) // 4
-        audio_emb_wind = []
-        for lt_i in range(iter_):
-            if lt_i == 0:
-                st = frame0_idx + lt_i - 2
-                ed = frame0_idx + lt_i + 3
-                wind_feat = torch.stack([
-                    audio_emb[i] if (0 <= i < audio_emb.shape[0]) else zero_audio_embed
-                    for i in range(st, ed)
-                ], dim=0)
-                wind_feat = torch.cat((zero_audio_embed_3, wind_feat), dim=0)
-            else:
-                st = frame0_idx + 1 + 4 * (lt_i - 1) - audio_shift
-                ed = frame0_idx + 1 + 4 * lt_i + audio_shift
-                wind_feat = torch.stack([
-                    audio_emb[i] if (0 <= i < audio_emb.shape[0]) else zero_audio_embed
-                    for i in range(st, ed)
-                ], dim=0)
-            audio_emb_wind.append(wind_feat)
-        audio_emb_wind = torch.stack(audio_emb_wind, dim=0)
+    zero_audio_embed = torch.zeros((audio_emb.shape[1], audio_emb.shape[2]), dtype=audio_emb.dtype, device=audio_emb.device)
+    zero_audio_embed_3 = torch.zeros((3, audio_emb.shape[1], audio_emb.shape[2]), dtype=audio_emb.dtype, device=audio_emb.device)
+    iter_ = 1 + (frame_num - 1) // 4
+    audio_emb_wind = []
+    for lt_i in range(iter_):
+        if lt_i == 0:
+            st = frame0_idx + lt_i - 2
+            ed = frame0_idx + lt_i + 3
+            wind_feat = torch.stack([
+                audio_emb[i] if (0 <= i < audio_emb.shape[0]) else zero_audio_embed
+                for i in range(st, ed)
+            ], dim=0)
+            wind_feat = torch.cat((zero_audio_embed_3, wind_feat), dim=0)
+        else:
+            st = frame0_idx + 1 + 4 * (lt_i - 1) - audio_shift
+            ed = frame0_idx + 1 + 4 * lt_i + audio_shift
+            wind_feat = torch.stack([
+                audio_emb[i] if (0 <= i < audio_emb.shape[0]) else zero_audio_embed
+                for i in range(st, ed)
+            ], dim=0)
+        audio_emb_wind.append(wind_feat)
+    audio_emb_wind = torch.stack(audio_emb_wind, dim=0)
 
-        return audio_emb_wind, ed - audio_shift
+    return audio_emb_wind, ed - audio_shift
 
 class WhisperModelLoader:
     @classmethod
@@ -68,7 +68,7 @@ class WhisperModelLoader:
     CATEGORY = "WanVideoWrapper"
 
     def loadmodel(self, model, base_precision, load_device):
-        from transformers import WhisperConfig, WhisperModel, WhisperFeatureExtractor
+        from transformers import WhisperConfig, WhisperModel, WhisperFeatureExtractor, AutoFeatureExtractor
 
         base_dtype = {"fp8_e4m3fn": torch.float8_e4m3fn, "fp8_e4m3fn_fast": torch.float8_e4m3fn, "bf16": torch.bfloat16, "fp16": torch.float16, "fp16_fast": torch.float16, "fp32": torch.float32}[base_precision]
         
@@ -108,6 +108,10 @@ class WhisperModelLoader:
             value=sd[key]
             set_module_tensor_to_device(whisper, name, device=offload_device, dtype=base_dtype, value=value)
 
+        # whisper = WhisperModel.from_pretrained("openai/whisper-large-v3").to(device, base_dtype).eval()
+        # whisper.requires_grad_(False)
+        # feature_extractor = AutoFeatureExtractor.from_pretrained("openai/whisper-large-v3")
+
         whisper_model = {
             "feature_extractor": feature_extractor,
             "model": whisper,
@@ -122,7 +126,7 @@ class HuMoEmbeds:
         return {"required": {
             "whisper_model": ("WHISPERMODEL",),
             "vae": ("WANVAE", ),
-            "num_frames": ("INT", {"default": 81, "min": 1, "max": 10000, "step": 1, "tooltip": "The total frame count to generate."}),
+            "num_frames": ("INT", {"default": 81, "min": -1, "max": 10000, "step": 1, "tooltip": "The total frame count to generate."}),
             "reference_images": ("IMAGE", {"tooltip": "reference images for the humo model"}),
             "audio_scale": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 100.0, "step": 0.01, "tooltip": "Strength of the audio conditioning"}),
             #"audio_cfg_scale": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 100.0, "step": 0.01, "tooltip": "When not 1.0, an extra model pass without audio conditioning is done: slower inference but more motion is allowed"}),
@@ -145,17 +149,22 @@ class HuMoEmbeds:
         sampling_rate = 16000
 
         if audio is not None:
-            audio_input = audio["waveform"]
+            audio_input = audio["waveform"][0]
             sample_rate = audio["sample_rate"]
 
             if sample_rate != sampling_rate:
                 audio_input = torchaudio.functional.resample(audio_input, sample_rate, sampling_rate)
-            audio_input = audio_input[0][0]
+            if audio_input.shape[1] == 2:
+                audio_input = audio_input.mean(dim=0, keepdim=False)
+            else:
+                audio_input = audio_input[0]
 
             model.to(device)
             audio_len = len(audio_input) // 640
             
             print("audio_input shape:", audio_input.shape, "audio_len:", audio_len)
+
+            audio_input = audio_input.cpu().numpy()
 
             # feature extraction
             audio_features = []
@@ -178,7 +187,9 @@ class HuMoEmbeds:
             model.to(offload_device)
 
             audio_prompts = torch.cat(audio_prompts, dim=1)
+            print("audio_prompts shape:", audio_prompts.shape, audio_prompts.dtype)
             audio_prompts = audio_prompts[:,:audio_len*2]
+            print("audio_prompts shape2:", audio_prompts.shape, audio_prompts.dtype)
 
             feat0 = linear_interpolation_fps(audio_prompts[:, :, 0: 8].mean(dim=2), 50, 25)
             feat1 = linear_interpolation_fps(audio_prompts[:, :, 8: 16].mean(dim=2), 50, 25)
@@ -186,6 +197,7 @@ class HuMoEmbeds:
             feat3 = linear_interpolation_fps(audio_prompts[:, :, 24: 32].mean(dim=2), 50, 25)
             feat4 = linear_interpolation_fps(audio_prompts[:, :, 32], 50, 25)
             audio_emb = torch.stack([feat0, feat1, feat2, feat3, feat4], dim=2)[0]  # [T, 5, 1280]
+            print("audio_emb shape:", audio_emb.shape, audio_emb.dtype)
         else:
             audio_emb = torch.zeros(num_frames, 5, 1280, device=device)
             audio_len = num_frames
@@ -193,34 +205,40 @@ class HuMoEmbeds:
         frame_num = num_frames if num_frames != -1 else audio_len
         frame_num = 4 * ((frame_num - 1) // 4) + 1
         audio_emb, _ = get_audio_emb_window(audio_emb, frame_num, frame0_idx=0)
+        print("audio_emb window shape:", audio_emb.shape, audio_emb.dtype)
 
         samples, = WanVideoEncodeLatentBatch.encode(self, vae, reference_images, False, 0, 0, 0, 0)
         samples = samples["samples"].transpose(0, 2).squeeze(0)
 
         C, T, H, W = samples.shape
 
-        VAE_STRIDE = (4, 8, 8)
-        target_shape = (16, (num_frames - 1) // VAE_STRIDE[0] + 1,
-                        H * 8 // VAE_STRIDE[1],
-                        W * 8 // VAE_STRIDE[2])
+        target_shape = (16, (num_frames - 1) // 4 + 1 + T,
+                        H * 8 // 8,
+                        W * 8 // 8)
 
         vae.to(device)
-        zero_frames = torch.zeros(1, 3, num_frames, H * 8, W * 8, device=device, dtype=vae.dtype)
+        zero_frames = torch.zeros(1, 3, num_frames + 4*T, H * 8, W * 8, device=device, dtype=vae.dtype)
         zero_latents = vae.encode(zero_frames, device=device)[0].to(samples.device)
         vae.model.clear_cache()
         vae.to(offload_device)
         mm.soft_empty_cache()
 
+        #zero_latents = torch.load(os.path.join(script_directory, "zero_vae_129frame.pt")).to(samples.device)
+       
+        #zero_latents = zero_latents[:, :(target_shape[1]-T)]
+        
+        print("zero_latents shape:", zero_latents.shape, zero_latents.dtype) #torch.Size([16, 33, 60, 104]) torch.float32
+
 
         mask = torch.ones(4, target_shape[1], target_shape[2], target_shape[3], device=samples.device, dtype=vae.dtype)
-        mask[:,:-samples.shape[1]] = 0
-        image_cond = torch.cat([zero_latents[:, samples.shape[1]:], samples], dim=1)
+        mask[:,:-T] = 0
+        image_cond = torch.cat([zero_latents[:, :(target_shape[1]-T)], samples], dim=1)
         image_cond = torch.cat([mask, image_cond], dim=0)
         image_cond_neg = torch.cat([mask, zero_latents], dim=0)
 
-        zero_audio_pad = torch.zeros(samples.shape[1], *audio_emb.shape[1:]).to(audio_emb.device)
+        zero_audio_pad = torch.zeros(T, *audio_emb.shape[1:]).to(audio_emb.device)
         audio_emb = torch.cat([audio_emb, zero_audio_pad], dim=0)
-        audio_emb_neg = torch.zeros_like(audio_emb[0])
+        audio_emb_neg = torch.zeros_like(audio_emb, dtype=audio_emb.dtype, device=audio_emb.device)
 
         embeds = {
             "humo_audio_emb": audio_emb,
