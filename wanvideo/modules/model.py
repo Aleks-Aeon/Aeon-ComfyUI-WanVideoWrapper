@@ -2287,14 +2287,13 @@ class WanModel(torch.nn.Module):
 
         humo_audio_input = None
         if humo_audio is not None:
-            humo_audio_input = [self.audio_proj(au.unsqueeze(0)).permute(0, 3, 1, 2) for au in humo_audio]
+            humo_audio_input = self.audio_proj(humo_audio.unsqueeze(0)).permute(0, 3, 1, 2)
 
-            humo_audio_seq_len = torch.tensor(max([au.shape[2] for au in humo_audio_input]) * humo_audio_input[0].shape[3], device=get_device())
-            humo_audio_input = [au.flatten(2).transpose(1, 2) for au in humo_audio_input] # [1, t*32, 1536]
-            humo_audio_input = torch.cat([
-                torch.cat([au, au.new_zeros(1, humo_audio_seq_len - au.size(1), au.size(2))],
-                        dim=1) for au in humo_audio_input
-            ])
+            humo_audio_seq_len = torch.tensor(humo_audio.shape[2] * humo_audio_input.shape[3], device=device)
+            humo_audio_input = humo_audio_input.flatten(2).transpose(1, 2) # 1, t*32, 1536
+            pad_len = int(humo_audio_seq_len - humo_audio_input.size(1))
+            if pad_len > 0:
+                humo_audio_input = torch.nn.functional.pad(humo_audio_input, (0, 0, 0, pad_len))
 
         should_calc = True
         #TeaCache

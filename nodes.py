@@ -2104,10 +2104,16 @@ class WanVideoSampler:
             phantom_start_percent = image_embeds.get("phantom_start_percent", 0.0)
             phantom_end_percent = image_embeds.get("phantom_end_percent", 1.0)
 
-            #humo audio
-            humo_audio = image_embeds.get("humo_audio_emb", None)
-            humo_audio_neg = image_embeds.get("humo_audio_emb_neg", None)
-            humo_audio_scale = image_embeds.get("humo_audio_scale", 1.0)
+
+        #HuMo inputs
+        humo_audio = image_embeds.get("humo_audio_emb", None)
+        if humo_audio is not None:
+            humo_audio = humo_audio.to(device, dtype)
+        humo_audio_neg = image_embeds.get("humo_audio_emb_neg", None)
+        humo_audio_scale = image_embeds.get("humo_audio_scale", 1.0)
+        humo_image_cond = image_embeds.get("humo_image_cond", None)
+        humo_image_cond_neg = image_embeds.get("humo_image_cond_neg", None)
+        humo_reference_count = image_embeds.get("humo_reference_count", 0)
 
         latent_video_length = noise.shape[1]
 
@@ -2660,6 +2666,8 @@ class WanVideoSampler:
                 elif ATI_tracks is not None and ((ati_start_percent <= current_step_percentage <= ati_end_percent) or 
                               (ati_end_percent > 0 and idx == 0 and current_step_percentage >= ati_start_percent)):
                     image_cond_input = image_cond_ati.to(z)
+                elif humo_image_cond is not None:
+                    image_cond_input = humo_image_cond.to(z)
                 elif image_cond is not None:
                     if reverse_time: # Flip the image condition
                         image_cond_input = torch.cat([
@@ -4063,6 +4071,8 @@ class WanVideoSampler:
                                 callback_latent = (latent_model_input[:, :orig_noise_len].to(device) - noise_pred[:, :orig_noise_len].to(device) * t.to(device) / 1000).detach()
                             #elif phantom_latents is not None:
                             #    callback_latent = (latent_model_input[:,:-phantom_latents.shape[1]].to(device) - noise_pred[:,:-phantom_latents.shape[1]].to(device) * t.to(device) / 1000).detach()
+                            elif humo_image_cond is not None:
+                                callback_latent = (latent_model_input[:,:-humo_reference_count].to(device) - noise_pred[:,:-humo_reference_count].to(device) * t.to(device) / 1000).detach()
                             else:
                                 callback_latent = (latent_model_input.to(device) - noise_pred.to(device) * t.to(device) / 1000).detach()
                             callback(idx, callback_latent.permute(1,0,2,3), None, len(timesteps))
@@ -4083,6 +4093,8 @@ class WanVideoSampler:
 
         if phantom_latents is not None:
             latent = latent[:,:-phantom_latents.shape[1]]
+        if humo_image_cond is not None:
+            latent = latent[:,:-humo_reference_count]
         
         cache_states = None
         if cache_args is not None:

@@ -12,6 +12,7 @@ script_directory = os.path.dirname(os.path.abspath(__file__))
 from comfy.utils import load_torch_file
 from accelerate import init_empty_weights
 from ..utils import set_module_tensor_to_device
+from ..nodes import WanVideoEncodeLatentBatch
 
 device = mm.get_torch_device()
 offload_device = mm.unet_offload_device()
@@ -115,21 +116,19 @@ class WhisperModelLoader:
 
         return (whisper_model,)
 
-class HuMoAudioEmbeds:
+class HuMoEmbeds:
     @classmethod
     def INPUT_TYPES(s):
         return {"required": {
             "whisper_model": ("WHISPERMODEL",),
+            "vae": ("WANVAE", ),
             "num_frames": ("INT", {"default": 81, "min": 1, "max": 10000, "step": 1, "tooltip": "The total frame count to generate."}),
-            "ref_latent_1": ("LATENT", {"tooltip": "reference latents for the humo model"}),
+            "reference_images": ("IMAGE", {"tooltip": "reference images for the humo model"}),
             "audio_scale": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 100.0, "step": 0.01, "tooltip": "Strength of the audio conditioning"}),
             #"audio_cfg_scale": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 100.0, "step": 0.01, "tooltip": "When not 1.0, an extra model pass without audio conditioning is done: slower inference but more motion is allowed"}),
         },
             "optional" : {
                 "audio": ("AUDIO",),
-                "ref_latent_2": ("LATENT", {"default": None, "optional": True, "tooltip": "reference latents for the humo model"}),
-                "ref_latent_3": ("LATENT", {"default": None, "optional": True, "tooltip": "reference latents for the humo model"}),
-                "ref_latent_4": ("LATENT", {"default": None, "optional": True, "tooltip": "reference latents for the humo model"}),
             }
         }
 
@@ -138,7 +137,7 @@ class HuMoAudioEmbeds:
     FUNCTION = "process"
     CATEGORY = "WanVideoWrapper"
 
-    def process(self, whisper_model, ref_latent_1, num_frames, audio_scale, ref_latent_2=None, ref_latent_3=None, ref_latent_4=None, audio=None):
+    def process(self, whisper_model, vae, reference_images, num_frames, audio_scale, audio=None):
         model = whisper_model["model"]
         feature_extractor = whisper_model["feature_extractor"]
         dtype = whisper_model["dtype"]
@@ -195,31 +194,42 @@ class HuMoAudioEmbeds:
         frame_num = 4 * ((frame_num - 1) // 4) + 1
         audio_emb, _ = get_audio_emb_window(audio_emb, frame_num, frame0_idx=0)
 
-        samples = ref_latent_1["samples"].squeeze(0)
-        if ref_latent_2 is not None:
-            samples = torch.cat([samples, ref_latent_2["samples"].squeeze(0)], dim=1)
-        if ref_latent_3 is not None:
-            samples = torch.cat([samples, ref_latent_3["samples"].squeeze(0)], dim=1)
-        if ref_latent_4 is not None:
-            samples = torch.cat([samples, ref_latent_4["samples"].squeeze(0)], dim=1)
+        samples, = WanVideoEncodeLatentBatch.encode(self, vae, reference_images, False, 0, 0, 0, 0)
+        samples = samples["samples"].transpose(0, 2).squeeze(0)
+
         C, T, H, W = samples.shape
 
         VAE_STRIDE = (4, 8, 8)
         target_shape = (16, (num_frames - 1) // VAE_STRIDE[0] + 1,
                         H * 8 // VAE_STRIDE[1],
                         W * 8 // VAE_STRIDE[2])
-        
+
+        vae.to(device)
+        zero_frames = torch.zeros(1, 3, num_frames, H * 8, W * 8, device=device, dtype=vae.dtype)
+        zero_latents = vae.encode(zero_frames, device=device)[0].to(samples.device)
+        vae.model.clear_cache()
+        vae.to(offload_device)
+        mm.soft_empty_cache()
+
+
+        mask = torch.ones(4, target_shape[1], target_shape[2], target_shape[3], device=samples.device, dtype=vae.dtype)
+        mask[:,:-samples.shape[1]] = 0
+        image_cond = torch.cat([zero_latents[:, samples.shape[1]:], samples], dim=1)
+        image_cond = torch.cat([mask, image_cond], dim=0)
+        image_cond_neg = torch.cat([mask, zero_latents], dim=0)
+
         zero_audio_pad = torch.zeros(samples.shape[1], *audio_emb.shape[1:]).to(audio_emb.device)
         audio_emb = torch.cat([audio_emb, zero_audio_pad], dim=0)
-        audio_emb = [audio_emb.to(device)]
-        audio_emb_neg = [torch.zeros_like(audio_emb[0])]
+        audio_emb_neg = torch.zeros_like(audio_emb[0])
 
         embeds = {
             "humo_audio_emb": audio_emb,
             "humo_audio_emb_neg": audio_emb_neg,
+            "humo_image_cond": image_cond,
+            "humo_image_cond_neg": image_cond_neg,
+            "humo_reference_count": T,
             "target_shape": target_shape,
             "num_frames": num_frames,
-            "phantom_latents": samples,
             "humo_audio_scale": audio_scale,
             #"phantom_cfg_scale": phantom_cfg_scale,
             #"phantom_start_percent": phantom_start_percent,
@@ -231,10 +241,10 @@ class HuMoAudioEmbeds:
 
 NODE_CLASS_MAPPINGS = {
     "WhisperModelLoader": WhisperModelLoader,
-    "HuMoAudioEmbeds": HuMoAudioEmbeds,
+    "HuMoEmbeds": HuMoEmbeds,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
     "WhisperModelLoader": "Whisper Model Loader",
-    "HuMoAudioEmbeds": "HuMo Audio Embeds",
+    "HuMoEmbeds": "HuMo Embeds",
 }
