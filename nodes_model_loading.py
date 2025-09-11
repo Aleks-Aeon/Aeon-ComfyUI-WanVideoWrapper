@@ -1110,6 +1110,9 @@ class WanVideoModelLoader:
         ffn_dim = sd["blocks.0.ffn.0.bias"].shape[0]
         ffn2_dim = sd["blocks.0.ffn.2.weight"].shape[1]
 
+        is_humo = "audio_proj.audio_proj_glob_1.layer.weight" in sd
+        kv_dim = sd["blocks.0.self_attn.k.weight"].shape[1] if is_humo else None
+
         model_type = "t2v"
         if "audio_injector.injector.0.k.weight" in sd:
             model_type = "s2v"
@@ -1224,6 +1227,8 @@ class WanVideoModelLoader:
             "enable_adain": True if "audio_injector.injector_adain_layers.0.linear.weight" in sd else False,
             "cond_dim": sd["cond_encoder.weight"].shape[1] if "cond_encoder.weight" in sd else 0,
             "zero_timestep": model_type == "s2v",
+            "humo_audio": is_humo,
+            "kv_dim": kv_dim,
 
         }
 

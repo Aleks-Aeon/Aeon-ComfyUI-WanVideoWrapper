@@ -1917,6 +1917,7 @@ class WanVideoSampler:
         fun_or_fl2v_model = has_ref = drop_last = False
         phantom_latents = fun_ref_image = ATI_tracks = None
         add_cond = attn_cond = attn_cond_neg = noise_pred_flipped = None
+        humo_audio = humo_audio_neg = None
 
         #I2V
         image_cond = image_embeds.get("image_embeds", None)
@@ -2102,6 +2103,11 @@ class WanVideoSampler:
                 phantom_cfg_scale = [phantom_cfg_scale] * (steps +1)
             phantom_start_percent = image_embeds.get("phantom_start_percent", 0.0)
             phantom_end_percent = image_embeds.get("phantom_end_percent", 1.0)
+
+            #humo audio
+            humo_audio = image_embeds.get("humo_audio_emb", None)
+            humo_audio_neg = image_embeds.get("humo_audio_emb_neg", None)
+            humo_audio_scale = image_embeds.get("humo_audio_scale", 1.0)
 
         latent_video_length = noise.shape[1]
 
@@ -2796,7 +2802,9 @@ class WanVideoSampler:
                     "s2v_ref_motion": s2v_ref_motion, # speech-to-video reference motion latent
                     "s2v_audio_scale": s2v_audio_scale if s2v_audio_input is not None else 1.0, # speech-to-video audio scale
                     "s2v_pose": s2v_pose if s2v_pose is not None else None, # speech-to-video pose control
-                    "s2v_motion_frames": s2v_motion_frames, # speech-to-video motion frames
+                    "s2v_motion_frames": s2v_motion_frames, # speech-to-video motion frames,
+                    "humo_audio": humo_audio, # humo audio input
+                    "humo_audio_scale": humo_audio_scale if humo_audio is not None else 1
                 }
 
                 batch_size = 1

@@ -362,7 +362,8 @@ class WanSelfAttention(nn.Module):
                  num_heads,
                  qk_norm=True,
                  eps=1e-6,
-                 attention_mode='sdpa'):
+                 attention_mode='sdpa',
+                 kv_dim=None):
         assert out_features % num_heads == 0
         super().__init__()
         self.dim = out_features
@@ -379,8 +380,12 @@ class WanSelfAttention(nn.Module):
 
         # layers
         self.q = nn.Linear(in_features, out_features)
-        self.k = nn.Linear(in_features, out_features)
-        self.v = nn.Linear(in_features, out_features)
+        if kv_dim is not None:
+            self.k = nn.Linear(kv_dim, out_features)
+            self.v = nn.Linear(kv_dim, out_features)
+        else:
+            self.k = nn.Linear(in_features, out_features)
+            self.v = nn.Linear(in_features, out_features)
         self.o = nn.Linear(in_features, out_features)
         self.norm_q = WanRMSNorm(out_features, eps=eps) if qk_norm else nn.Identity()
         self.norm_k = WanRMSNorm(out_features, eps=eps) if qk_norm else nn.Identity()
@@ -721,6 +726,17 @@ class WanI2VCrossAttention(WanSelfAttention):
             x = x + adapter_x * ip_scale
 
         return self.o(x)
+    
+class AudioCrossAttentionWrapper(nn.Module):
+    def __init__(self, in_features, out_features, num_heads, qk_norm=True, eps=1e-6, kv_dim=None):
+        super().__init__()
+
+        self.audio_cross_attn = WanT2VCrossAttention(in_features, out_features, num_heads, kv_dim=kv_dim)
+        self.norm1_audio = WanLayerNorm(out_features, eps, elementwise_affine=True)
+
+    def forward(self, x, audio, grid_sizes, humo_audio_scale=1.0):
+        x = x + self.audio_cross_attn(self.norm1_audio(x), audio, grid_sizes) * humo_audio_scale
+        return x
 
 class MTVCrafterMotionAttention(WanSelfAttention):
 
@@ -768,7 +784,9 @@ class WanAttentionBlock(nn.Module):
                  eps=1e-6,
                  attention_mode='sdpa',
                  rope_func="comfy",
-                 use_motion_attn=False
+                 use_motion_attn=False,
+                 use_humo_audio_attn=False,
+                 kv_dim=None
                  ):
         super().__init__()
         self.dim = out_features
@@ -789,7 +807,7 @@ class WanAttentionBlock(nn.Module):
 
         # layers
         self.norm1 = WanLayerNorm(out_features, eps)
-        self.self_attn = WanSelfAttention(in_features, out_features, num_heads, qk_norm, eps, self.attention_mode)
+        self.self_attn = WanSelfAttention(in_features, out_features, num_heads, qk_norm, eps, self.attention_mode, kv_dim=None)
 
         # MTV Crafter motion attn
         if self.use_motion_attn:
@@ -812,6 +830,10 @@ class WanAttentionBlock(nn.Module):
         # modulation
         self.modulation = nn.Parameter(torch.randn(1, 6, out_features) / in_features**0.5)
         self.seg_idx = None
+
+        # HuMo audio cross-attn
+        if use_humo_audio_attn:
+            self.audio_cross_attn_wrapper = AudioCrossAttentionWrapper(in_features, out_features, num_heads, qk_norm, eps, kv_dim=1536)
 
     #@torch.compiler.disable()
     def get_mod(self, e):
@@ -877,26 +899,21 @@ class WanAttentionBlock(nn.Module):
         num_latent_frames=21,
         original_seq_len=None,
         enhance_enabled=False,
-        block_mask=None,
         nag_params={},
         nag_context=None,
         is_uncond=False,
         multitalk_audio_embedding=None,
         ref_target_masks=None,
         human_num=0,
-        inner_t=None,
-        inner_c=None,
+        inner_t=None, inner_c=None,
         cross_freqs=None,
-        x_ip=None,
-        e_ip=None,
+        x_ip=None, e_ip=None,
         freqs_ip=None,
         adapter_proj=None,
         ip_scale=1.0,
         reverse_time=False,
-        mtv_motion_tokens=None,
-        mtv_motion_rotary_emb=None,
-        mtv_strength=1.0,
-        mtv_freqs=None
+        mtv_motion_tokens=None, mtv_motion_rotary_emb=None, mtv_strength=1.0, mtv_freqs=None,
+        humo_audio_input=None, humo_audio_scale=1.0,
     ):
         r"""
         Args:
@@ -1054,7 +1071,9 @@ class WanAttentionBlock(nn.Module):
                                         audio_proj, audio_scale, num_latent_frames, nag_params, nag_context, is_uncond, 
                                         multitalk_audio_embedding, x_ref_attn_map, human_num, inner_t, inner_c, cross_freqs,
                                         adapter_proj=adapter_proj, ip_scale=ip_scale, 
-                                        mtv_freqs=mtv_freqs, mtv_motion_tokens=mtv_motion_tokens, mtv_motion_rotary_emb=mtv_motion_rotary_emb, mtv_strength=mtv_strength)
+                                        mtv_freqs=mtv_freqs, mtv_motion_tokens=mtv_motion_tokens, mtv_motion_rotary_emb=mtv_motion_rotary_emb, mtv_strength=mtv_strength,
+                                        humo_audio_input=humo_audio_input, humo_audio_scale=humo_audio_scale
+                                        )
         else:
             if self.rope_func == "comfy_chunked":
                 y = self.ffn_chunked(x, shift_mlp, scale_mlp)
@@ -1074,7 +1093,8 @@ class WanAttentionBlock(nn.Module):
     def cross_attn_ffn(self, x, context, grid_sizes, shift_mlp, scale_mlp, gate_mlp, clip_embed, 
                        audio_proj, audio_scale, num_latent_frames, nag_params, 
                        nag_context, is_uncond, multitalk_audio_embedding, x_ref_attn_map, human_num, 
-                       inner_t, inner_c, cross_freqs, adapter_proj, ip_scale, mtv_freqs, mtv_motion_tokens, mtv_motion_rotary_emb, mtv_strength):
+                       inner_t, inner_c, cross_freqs, adapter_proj, ip_scale, mtv_freqs, mtv_motion_tokens, mtv_motion_rotary_emb, mtv_strength,
+                       humo_audio_input, humo_audio_scale):
 
             x = x + self.cross_attn(self.norm3(x), context, grid_sizes, clip_embed=clip_embed,
                                     audio_proj=audio_proj, audio_scale=audio_scale,
@@ -1091,6 +1111,10 @@ class WanAttentionBlock(nn.Module):
             if self.use_motion_attn and mtv_motion_tokens is not None and mtv_motion_rotary_emb is not None:                
                 x_motion = self.motion_attn(self.norm4(x), mtv_motion_tokens, mtv_motion_rotary_emb, grid_sizes, mtv_freqs)
                 x = x + x_motion * mtv_strength
+
+            # HuMo Audio Cross-Attention
+            if humo_audio_input is not None:
+                x = self.audio_cross_attn_wrapper(x, humo_audio_input, grid_sizes, humo_audio_scale)
 
             if self.rope_func == "comfy_chunked" and not self.zero_timestep:
                 y = self.ffn_chunked(x, shift_mlp, scale_mlp)
@@ -1415,7 +1439,9 @@ class WanModel(torch.nn.Module):
                 enable_adain=False,
                 adain_mode="attn_norm",
                 audio_inject_layers=[0, 4, 8, 12, 16, 20, 24, 27, 30, 33, 36, 39],
-                zero_timestep=False
+                zero_timestep=False,
+                humo_audio=False,
+                kv_dim=None
                 ):
         r"""
         Initialize the diffusion model backbone.
@@ -1525,6 +1551,8 @@ class WanModel(torch.nn.Module):
 
         self.multitalk_model_type = "none"
 
+        self.humo_audio = humo_audio
+
         # embeddings
         self.patch_embedding = nn.Conv3d(
             in_dim, dim, kernel_size=patch_size, stride=patch_size)
@@ -1577,7 +1605,7 @@ class WanModel(torch.nn.Module):
             self.blocks = nn.ModuleList([
                 WanAttentionBlock(cross_attn_type, self.in_features, self.out_features, ffn_dim, ffn2_dim, num_heads,
                                 qk_norm, cross_attn_norm, eps,
-                                attention_mode=self.attention_mode, rope_func=self.rope_func, use_motion_attn=(i % 4 == 0 and use_motion_attn))
+                                attention_mode=self.attention_mode, rope_func=self.rope_func, use_motion_attn=(i % 4 == 0 and use_motion_attn), use_humo_audio_attn=self.humo_audio, kv_dim=kv_dim)
                 for i in range(num_layers)
             ])
         #MTV Crafter
@@ -1620,8 +1648,6 @@ class WanModel(torch.nn.Module):
         else:
             self.control_adapter = None
 
-        self.block_mask=None
-
         #S2V
         self.zero_timestep = self.audio_injector = self.trainable_cond_mask =None
         if cond_dim > 0:
@@ -1660,6 +1686,12 @@ class WanModel(torch.nn.Module):
                 drop_mode='padd')
         self.adain_mode = adain_mode
         self.zero_timestep = zero_timestep
+
+        # HuMo Audio
+        if self.humo_audio:
+            from ...HuMo.audio_proj import AudioProjModel
+            self.audio_proj = AudioProjModel(seq_len=8, blocks=5, channels=1280, 
+                intermediate_dim=512, output_dim=1536, context_tokens=16)
 
 
     def block_swap(self, blocks_to_swap, offload_txt_emb=False, offload_img_emb=False, vace_blocks_to_swap=None, prefetch_blocks=0, block_swap_debug=False):
@@ -1893,6 +1925,8 @@ class WanModel(torch.nn.Module):
         s2v_ref_motion=None,
         s2v_pose=None,
         s2v_motion_frames=[1, 0],
+        humo_audio=None,
+        humo_audio_scale=1.0,
 
     ):
         r"""
@@ -2251,6 +2285,17 @@ class WanModel(torch.nn.Module):
             token_ref_target_masks = token_ref_target_masks.view(token_ref_target_masks.shape[0], -1) 
             token_ref_target_masks = token_ref_target_masks.to(x.dtype).to(device)
 
+        humo_audio_input = None
+        if humo_audio is not None:
+            humo_audio_input = [self.audio_proj(au.unsqueeze(0)).permute(0, 3, 1, 2) for au in humo_audio]
+
+            humo_audio_seq_len = torch.tensor(max([au.shape[2] for au in humo_audio_input]) * humo_audio_input[0].shape[3], device=get_device())
+            humo_audio_input = [au.flatten(2).transpose(1, 2) for au in humo_audio_input] # [1, t*32, 1536]
+            humo_audio_input = torch.cat([
+                torch.cat([au, au.new_zeros(1, humo_audio_seq_len - au.size(1), au.size(2))],
+                        dim=1) for au in humo_audio_input
+            ])
+
         should_calc = True
         #TeaCache
         if self.enable_teacache and self.teacache_start_step <= current_step <= self.teacache_end_step:
@@ -2392,25 +2437,21 @@ class WanModel(torch.nn.Module):
                 original_seq_len=self.original_seq_len,
                 enhance_enabled=enhance_enabled,
                 audio_scale=audio_scale,
-                block_mask=self.block_mask,
-                nag_params=nag_params,
-                nag_context=nag_context,
+                nag_params=nag_params, nag_context=nag_context,
                 is_uncond = is_uncond,
                 multitalk_audio_embedding=multitalk_audio_embedding if multitalk_audio is not None else None,
                 ref_target_masks=token_ref_target_masks if multitalk_audio is not None else None,
                 human_num=human_num if multitalk_audio is not None else 0,
-                inner_t=inner_t,
-                inner_c=inner_c,
+                inner_t=inner_t, inner_c=inner_c,
                 cross_freqs=self.cross_freqs if inner_t is not None else None,
                 freqs_ip=freqs_ip if x_ip is not None else None,
                 e_ip=e0_ip if x_ip is not None else None,
                 adapter_proj=adapter_proj,
                 ip_scale=ip_scale,
                 reverse_time=reverse_time,
-                mtv_motion_tokens=mtv_motion_tokens,
-                mtv_motion_rotary_emb=mtv_motion_rotary_emb,
-                mtv_strength=mtv_strength,
-                mtv_freqs=mtv_freqs
+                mtv_motion_tokens=mtv_motion_tokens, mtv_motion_rotary_emb=mtv_motion_rotary_emb, mtv_strength=mtv_strength, mtv_freqs=mtv_freqs,
+                humo_audio_input=humo_audio_input,
+                humo_audio_scale=humo_audio_scale,
             )
             
             if vace_data is not None:
