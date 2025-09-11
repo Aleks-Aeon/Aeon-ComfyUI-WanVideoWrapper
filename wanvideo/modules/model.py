@@ -731,7 +731,7 @@ class AudioCrossAttentionWrapper(nn.Module):
     def __init__(self, in_features, out_features, num_heads, qk_norm=True, eps=1e-6, kv_dim=None):
         super().__init__()
 
-        self.audio_cross_attn = WanT2VCrossAttention(in_features, out_features, num_heads, kv_dim=kv_dim)
+        self.audio_cross_attn = WanT2VCrossAttention(in_features, out_features, num_heads)
         self.norm1_audio = WanLayerNorm(out_features, eps, elementwise_affine=True)
 
     def forward(self, x, audio, grid_sizes, humo_audio_scale=1.0):
