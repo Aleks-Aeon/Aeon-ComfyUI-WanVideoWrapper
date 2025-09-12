@@ -2671,7 +2671,7 @@ class WanVideoSampler:
                 elif humo_image_cond is not None:
                     if context_window is not None:
                         image_cond_input = humo_image_cond[:, context_window].to(z)
-                        image_cond_input[:, :humo_reference_count] = humo_image_cond[:, :humo_reference_count]
+                        image_cond_input[:, -humo_reference_count:] = humo_image_cond[:, -humo_reference_count:]
                     else:
                         image_cond_input = humo_image_cond.to(z)
                 elif image_cond is not None:
