@@ -2669,7 +2669,11 @@ class WanVideoSampler:
                               (ati_end_percent > 0 and idx == 0 and current_step_percentage >= ati_start_percent)):
                     image_cond_input = image_cond_ati.to(z)
                 elif humo_image_cond is not None:
-                    image_cond_input = humo_image_cond.to(z)
+                    if context_window is not None:
+                        image_cond_input = humo_image_cond[:, context_window].to(z)
+                        image_cond_input[:, :humo_reference_count] = humo_image_cond[:, :humo_reference_count]
+                    else:
+                        image_cond_input = humo_image_cond.to(z)
                 elif image_cond is not None:
                     if reverse_time: # Flip the image condition
                         image_cond_input = torch.cat([
