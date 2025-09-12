@@ -129,7 +129,7 @@ class HuMoEmbeds:
             "num_frames": ("INT", {"default": 81, "min": -1, "max": 10000, "step": 1, "tooltip": "The total frame count to generate."}),
             "reference_images": ("IMAGE", {"tooltip": "reference images for the humo model"}),
             "audio_scale": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 100.0, "step": 0.01, "tooltip": "Strength of the audio conditioning"}),
-            #"audio_cfg_scale": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 100.0, "step": 0.01, "tooltip": "When not 1.0, an extra model pass without audio conditioning is done: slower inference but more motion is allowed"}),
+            "audio_cfg_scale": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 100.0, "step": 0.01, "tooltip": "When not 1.0, an extra model pass without audio conditioning is done: slower inference but more motion is allowed"}),
         },
             "optional" : {
                 "audio": ("AUDIO",),
@@ -141,7 +141,7 @@ class HuMoEmbeds:
     FUNCTION = "process"
     CATEGORY = "WanVideoWrapper"
 
-    def process(self, whisper_model, vae, reference_images, num_frames, audio_scale, audio=None):
+    def process(self, whisper_model, vae, reference_images, num_frames, audio_scale, audio_cfg_scale, audio=None):
         model = whisper_model["model"]
         feature_extractor = whisper_model["feature_extractor"]
         dtype = whisper_model["dtype"]
@@ -249,7 +249,7 @@ class HuMoEmbeds:
             "target_shape": target_shape,
             "num_frames": num_frames,
             "humo_audio_scale": audio_scale,
-            #"phantom_cfg_scale": phantom_cfg_scale,
+            "humo_audio_cfg_scale": audio_cfg_scale,
             #"phantom_start_percent": phantom_start_percent,
             #"phantom_end_percent": phantom_end_percent,
         }

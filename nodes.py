@@ -2116,6 +2116,9 @@ class WanVideoSampler:
         humo_image_cond = image_embeds.get("humo_image_cond", None)
         humo_image_cond_neg = image_embeds.get("humo_image_cond_neg", None)
         humo_reference_count = image_embeds.get("humo_reference_count", 0)
+        humo_audio_cfg_scale = image_embeds.get("humo_audio_cfg_scale", 1.0)
+        if not isinstance(humo_audio_cfg_scale, list):
+            humo_audio_cfg_scale = [humo_audio_cfg_scale] * (steps + 1)
 
         latent_video_length = noise.shape[1]
 
@@ -2855,10 +2858,10 @@ class WanVideoSampler:
                                 base_params['audio_proj'] = None
                         if humo_audio_neg is not None:
                             base_params['humo_audio'] = humo_audio_neg
-                        # if humo_image_cond_neg is not None:
-                        #     image_cond_input = humo_image_cond_neg.to(z)
+                        
                         noise_pred_uncond, cache_state_uncond = transformer(
-                            [z], context=negative_embeds, clip_fea=clip_fea_neg if clip_fea_neg is not None else clip_fea,
+                            [z], context=negative_embeds if humo_audio_neg is None else positive_embeds, #ti
+                            clip_fea=clip_fea_neg if clip_fea_neg is not None else clip_fea,
                             y=[image_cond_input] if image_cond_input is not None else None, 
                             is_uncond=True, current_step_percentage=current_step_percentage,
                             pred_id=cache_state[1] if cache_state else None,
@@ -2866,6 +2869,36 @@ class WanVideoSampler:
                             **base_params
                         )
                         noise_pred_uncond = noise_pred_uncond[0].to(intermediate_device)
+                        # HuMo
+                        if humo_audio_neg is not None and not math.isclose(humo_audio_cfg_scale[idx], 1.0):
+                            if len(cache_state) !=3:
+                                cache_state.append(None)
+                            if t > 980: # i
+                                print("humo pred image")
+                                base_params['humo_audio'] = humo_audio_neg
+                                noise_pred_humo_audio_uncond, cache_state_humo = transformer(
+                                [z], context=negative_embeds, clip_fea=clip_fea_neg if clip_fea_neg is not None else clip_fea,
+                                y=[image_cond_input] if image_cond_input is not None else None, 
+                                is_uncond=True, current_step_percentage=current_step_percentage,
+                                pred_id=cache_state[2] if cache_state else None,
+                                vace_data=None,
+                                **base_params)
+                            else: # null
+                                print("humo pred null")
+                                if humo_image_cond_neg is not None:
+                                    image_cond_input = humo_image_cond_neg.to(z)
+                                base_params['humo_audio'] = humo_audio_neg
+                                noise_pred_humo_audio_uncond, cache_state_humo = transformer(
+                                [z], context=negative_embeds, clip_fea=clip_fea_neg if clip_fea_neg is not None else clip_fea,
+                                y=[image_cond_input] if image_cond_input is not None else None, 
+                                is_uncond=True, current_step_percentage=current_step_percentage,
+                                pred_id=cache_state[2] if cache_state else None,
+                                vace_data=None,
+                                **base_params)
+
+                            noise_pred_humo_audio_uncond = noise_pred_humo_audio_uncond[0].to(intermediate_device)
+                            noise_pred = noise_pred_uncond + humo_audio_cfg_scale[idx] * (noise_pred_cond - noise_pred_humo_audio_uncond) + (cfg_scale - 2.0) * (noise_pred_humo_audio_uncond - noise_pred_uncond)
+                            return noise_pred, [cache_state_cond, cache_state_uncond, cache_state_humo]
                         #phantom
                         if use_phantom and not math.isclose(phantom_cfg_scale[idx], 1.0):
                             noise_pred_phantom, cache_state_phantom = transformer(
