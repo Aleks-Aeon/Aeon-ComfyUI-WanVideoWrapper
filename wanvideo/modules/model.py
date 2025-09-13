@@ -727,11 +727,39 @@ class WanI2VCrossAttention(WanSelfAttention):
 
         return self.o(x)
     
+class WanHuMoCrossAttention(WanSelfAttention):
+
+    def __init__(self, in_features, out_features, num_heads, kv_dim=None, qk_norm=True, eps=1e-6, attention_mode='sdpa'):
+        super().__init__(in_features, out_features, num_heads, qk_norm, eps, kv_dim=kv_dim)
+        self.attention_mode = attention_mode
+
+    def forward(self, x, context, grid_sizes, **kwargs):
+    
+        b, n, d = x.size(0), self.num_heads, self.head_dim
+        q = self.norm_q(self.q(x)).view(b, -1, n, d)
+        k = self.norm_k(self.k(context)).view(b, -1, n, d)
+        v = self.v(context).view(b, -1, n, d)
+
+        # Handle video spatial structure
+        hlen_wlen = int(grid_sizes[0][1] * grid_sizes[0][2])
+        q = q.reshape(-1, hlen_wlen, n, d)
+        
+        # Handle audio temporal structure (16 tokens per frame)
+        k = k.reshape(-1, 16, n, d)
+        v = v.reshape(-1, 16, n, d)
+
+        x_text = attention(q, k, v, attention_mode=self.attention_mode)
+        x_text = x_text.view(b, -1, n, d).flatten(2)
+
+        x = x_text
+
+        return self.o(x)
+    
 class AudioCrossAttentionWrapper(nn.Module):
     def __init__(self, in_features, out_features, num_heads, qk_norm=True, eps=1e-6, kv_dim=None):
         super().__init__()
 
-        self.audio_cross_attn = WanT2VCrossAttention(in_features, out_features, num_heads, kv_dim=kv_dim)
+        self.audio_cross_attn = WanHuMoCrossAttention(in_features, out_features, num_heads, kv_dim=kv_dim)
         self.norm1_audio = WanLayerNorm(out_features, eps, elementwise_affine=True)
 
     def forward(self, x, audio, grid_sizes, humo_audio_scale=1.0):
