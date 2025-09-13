@@ -2117,6 +2117,8 @@ class WanVideoSampler:
         humo_image_cond_neg = image_embeds.get("humo_image_cond_neg", None)
         humo_reference_count = image_embeds.get("humo_reference_count", 0)
         humo_audio_cfg_scale = image_embeds.get("humo_audio_cfg_scale", 1.0)
+        humo_start_percent = image_embeds.get("humo_start_percent", 0.0)
+        humo_end_percent = image_embeds.get("humo_end_percent", 1.0)
         if not isinstance(humo_audio_cfg_scale, list):
             humo_audio_cfg_scale = [humo_audio_cfg_scale] * (steps + 1)
 
@@ -2782,6 +2784,14 @@ class WanVideoSampler:
                             (s2v_pose_end_percent > 0 and idx == 0 and current_step_percentage >= s2v_pose_start_percent)):
                         s2v_pose = None
 
+                
+                if humo_audio is not None and ((humo_start_percent <= current_step_percentage <= humo_end_percent) or \
+                            (humo_end_percent > 0 and idx == 0 and current_step_percentage >= humo_start_percent)):
+                    humo_audio_input = humo_audio
+                    humo_audio_input_neg = humo_audio_neg if humo_audio_neg is not None else None
+                else:
+                    humo_audio_input = humo_audio_input_neg = None
+
                 base_params = {
                     'x': [z], # latent
                     'y': [image_cond_input] if image_cond_input is not None else None, # image cond
@@ -2825,8 +2835,8 @@ class WanVideoSampler:
                     "s2v_audio_scale": s2v_audio_scale if s2v_audio_input is not None else 1.0, # speech-to-video audio scale
                     "s2v_pose": s2v_pose if s2v_pose is not None else None, # speech-to-video pose control
                     "s2v_motion_frames": s2v_motion_frames, # speech-to-video motion frames,
-                    "humo_audio": humo_audio, # humo audio input
-                    "humo_audio_scale": humo_audio_scale if humo_audio is not None else 1
+                    "humo_audio": humo_audio_input, # humo audio input
+                    "humo_audio_scale": humo_audio_scale if humo_audio is not None else 1.0, # humo audio scale
                 }
 
                 batch_size = 1
@@ -2855,18 +2865,18 @@ class WanVideoSampler:
                         #unconditional (negative) pass
                         base_params['is_uncond'] = True
                         base_params['clip_fea'] = clip_fea_neg if clip_fea_neg is not None else clip_fea
-                        if humo_audio_neg is not None:
-                            base_params['humo_audio'] = humo_audio_neg
+                        if humo_audio_input_neg is not None:
+                            base_params['humo_audio'] = humo_audio_input_neg
                         
                         noise_pred_uncond, cache_state_uncond = transformer(
-                            context=negative_embeds if humo_audio_neg is None else positive_embeds, #ti
+                            context=negative_embeds if humo_audio_input_neg is None else positive_embeds, #ti
                             pred_id=cache_state[1] if cache_state else None,
                             vace_data=vace_data, attn_cond=attn_cond_neg,
                             **base_params)
                         noise_pred_uncond = noise_pred_uncond[0]
 
                         # HuMo
-                        if humo_audio_neg is not None and not math.isclose(humo_audio_cfg_scale[idx], 1.0):
+                        if humo_audio_input_neg is not None and not math.isclose(humo_audio_cfg_scale[idx], 1.0):
                             if len(cache_state) !=3:
                                 cache_state.append(None)
                             if t > 980 and humo_image_cond_neg is not None: # use image cond for first timesteps
