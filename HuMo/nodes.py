@@ -82,6 +82,7 @@ class WhisperModelLoader:
 
         with init_empty_weights():
             whisper = WhisperModel(whisper_config).eval()
+            whisper.decoder = None  # we only need the encoder
 
         feature_extractor_config = {
             "chunk_length": 30,
@@ -107,10 +108,6 @@ class WhisperModelLoader:
             key = "model." + name
             value=sd[key]
             set_module_tensor_to_device(whisper, name, device=offload_device, dtype=base_dtype, value=value)
-
-        # whisper = WhisperModel.from_pretrained("openai/whisper-large-v3").to(device, base_dtype).eval()
-        # whisper.requires_grad_(False)
-        # feature_extractor = AutoFeatureExtractor.from_pretrained("openai/whisper-large-v3")
 
         whisper_model = {
             "feature_extractor": feature_extractor,
