@@ -1,19 +1,18 @@
 import folder_paths
-import math
 import torch
 import torch.nn.functional as F
-import numpy as np
-
-import comfy.model_management as mm
 import os
 import json
 import torchaudio
-script_directory = os.path.dirname(os.path.abspath(__file__))
+
 from comfy.utils import load_torch_file
+import comfy.model_management as mm
+
 from accelerate import init_empty_weights
 from ..utils import set_module_tensor_to_device
 from ..nodes import WanVideoEncodeLatentBatch
 
+script_directory = os.path.dirname(os.path.abspath(__file__))
 device = mm.get_torch_device()
 offload_device = mm.unet_offload_device()
 
@@ -68,7 +67,7 @@ class WhisperModelLoader:
     CATEGORY = "WanVideoWrapper"
 
     def loadmodel(self, model, base_precision, load_device):
-        from transformers import WhisperConfig, WhisperModel, WhisperFeatureExtractor, AutoFeatureExtractor
+        from transformers import WhisperConfig, WhisperModel, WhisperFeatureExtractor
 
         base_dtype = {"fp8_e4m3fn": torch.float8_e4m3fn, "fp8_e4m3fn_fast": torch.float8_e4m3fn, "bf16": torch.bfloat16, "fp16": torch.float16, "fp16_fast": torch.float16, "fp32": torch.float32}[base_precision]
         
@@ -160,10 +159,6 @@ class HuMoEmbeds:
 
             model.to(device)
             audio_len = len(audio_input) // 640
-            
-            print("audio_input shape:", audio_input.shape, "audio_len:", audio_len)
-
-            audio_input = audio_input.cpu().numpy()
 
             # feature extraction
             audio_features = []
@@ -172,8 +167,6 @@ class HuMoEmbeds:
                 audio_feature = feature_extractor(audio_input[i:i+window], sampling_rate=sampling_rate, return_tensors="pt").input_features
                 audio_features.append(audio_feature)
             audio_features = torch.cat(audio_features, dim=-1).to(device, dtype)
-
-            print("audio_features shape:", audio_features.shape, audio_features.dtype)
 
             # preprocess
             window = 3000
