@@ -741,7 +741,7 @@ class WanHuMoCrossAttention(WanSelfAttention):
         v = self.v(context).view(b, -1, n, d)
 
         # Handle video spatial structure
-        hlen_wlen = int(grid_sizes[0][1] * grid_sizes[0][2])
+        hlen_wlen = grid_sizes[0][1] * grid_sizes[0][2]
         q = q.reshape(-1, hlen_wlen, n, d)
         
         # Handle audio temporal structure (16 tokens per frame)
