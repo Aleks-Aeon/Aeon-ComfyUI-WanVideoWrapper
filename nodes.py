@@ -2783,11 +2783,16 @@ class WanVideoSampler:
                         s2v_pose = None
 
                 base_params = {
+                    'x': [z], # latent
+                    'y': [image_cond_input] if image_cond_input is not None else None, # image cond
+                    'clip_fea': clip_fea, # clip features
                     'seq_len': seq_len, # sequence length
                     'device': device, # main device
                     'freqs': freqs, # rope freqs
                     't': timestep, # current timestep
+                    'is_uncond': False, # is unconditional
                     'current_step': idx, # current step
+                    'current_step_percentage': current_step_percentage, # current step percentage
                     'last_step': len(timesteps) - 1 == idx, # is last step
                     'control_lora_enabled': control_lora_enabled, # control lora toggle for patch embed selection
                     'enhance_enabled': enhance_enabled, # enhance-a-video toggle
@@ -2834,132 +2839,88 @@ class WanVideoSampler:
 
                 try:
                     if not batched_cfg:
-                        #cond
+                        #conditional (positive) pass
                         noise_pred_cond, cache_state_cond = transformer(
-                            [z], context=positive_embeds, y=[image_cond_input] if image_cond_input is not None else None,
-                            clip_fea=clip_fea, is_uncond=False, current_step_percentage=current_step_percentage,
+                            context=positive_embeds,
                             pred_id=cache_state[0] if cache_state else None,
                             vace_data=vace_data, attn_cond=attn_cond,
                             **base_params
                         )
-                        noise_pred_cond = noise_pred_cond[0].to(intermediate_device)
+                        noise_pred_cond = noise_pred_cond[0]
                         if math.isclose(cfg_scale, 1.0):
                             if use_fresca:
-                                noise_pred_cond = fourier_filter(
-                                    noise_pred_cond,
-                                    scale_low=fresca_scale_low,
-                                    scale_high=fresca_scale_high,
-                                    freq_cutoff=fresca_freq_cutoff,
-                                )
+                                noise_pred_cond = fourier_filter(noise_pred_cond, fresca_scale_low, fresca_scale_high, fresca_freq_cutoff)
                             return noise_pred_cond, [cache_state_cond]
-                        #uncond
-                        if fantasytalking_embeds is not None:
-                            if not math.isclose(audio_cfg_scale[idx], 1.0):
-                                base_params['audio_proj'] = None
+                        
+                        #unconditional (negative) pass
+                        base_params['is_uncond'] = True
+                        base_params['clip_fea'] = clip_fea_neg if clip_fea_neg is not None else clip_fea
                         if humo_audio_neg is not None:
                             base_params['humo_audio'] = humo_audio_neg
                         
                         noise_pred_uncond, cache_state_uncond = transformer(
-                            [z], context=negative_embeds if humo_audio_neg is None else positive_embeds, #ti
-                            clip_fea=clip_fea_neg if clip_fea_neg is not None else clip_fea,
-                            y=[image_cond_input] if image_cond_input is not None else None, 
-                            is_uncond=True, current_step_percentage=current_step_percentage,
+                            context=negative_embeds if humo_audio_neg is None else positive_embeds, #ti
                             pred_id=cache_state[1] if cache_state else None,
                             vace_data=vace_data, attn_cond=attn_cond_neg,
-                            **base_params
-                        )
-                        noise_pred_uncond = noise_pred_uncond[0].to(intermediate_device)
+                            **base_params)
+                        noise_pred_uncond = noise_pred_uncond[0]
+
                         # HuMo
                         if humo_audio_neg is not None and not math.isclose(humo_audio_cfg_scale[idx], 1.0):
                             if len(cache_state) !=3:
                                 cache_state.append(None)
-                            if t > 980: # i
-                                print("humo pred image")
-                                base_params['humo_audio'] = humo_audio_neg
-                                noise_pred_humo_audio_uncond, cache_state_humo = transformer(
-                                [z], context=negative_embeds, clip_fea=clip_fea_neg if clip_fea_neg is not None else clip_fea,
-                                y=[image_cond_input] if image_cond_input is not None else None, 
-                                is_uncond=True, current_step_percentage=current_step_percentage,
-                                pred_id=cache_state[2] if cache_state else None,
-                                vace_data=None,
-                                **base_params)
-                            else: # null
-                                print("humo pred null")
-                                if humo_image_cond_neg is not None:
-                                    image_cond_input = humo_image_cond_neg.to(z)
-                                base_params['humo_audio'] = humo_audio_neg
-                                noise_pred_humo_audio_uncond, cache_state_humo = transformer(
-                                [z], context=negative_embeds, clip_fea=clip_fea_neg if clip_fea_neg is not None else clip_fea,
-                                y=[image_cond_input] if image_cond_input is not None else None, 
-                                is_uncond=True, current_step_percentage=current_step_percentage,
-                                pred_id=cache_state[2] if cache_state else None,
-                                vace_data=None,
-                                **base_params)
+                            if t > 980 and humo_image_cond_neg is not None: # use image cond for first timesteps
+                                base_params['y'] = [humo_image_cond_neg.to(z)]
+                            
+                            noise_pred_humo_audio_uncond, cache_state_humo = transformer(
+                            context=negative_embeds, pred_id=cache_state[2] if cache_state else None, vace_data=None,
+                            **base_params)
 
-                            noise_pred_humo_audio_uncond = noise_pred_humo_audio_uncond[0].to(intermediate_device)
-                            noise_pred = noise_pred_uncond + humo_audio_cfg_scale[idx] * (noise_pred_cond - noise_pred_humo_audio_uncond) + (cfg_scale - 2.0) * (noise_pred_humo_audio_uncond - noise_pred_uncond)
+                            noise_pred = (noise_pred_uncond + humo_audio_cfg_scale[idx] * (noise_pred_cond - noise_pred_humo_audio_uncond[0]) 
+                                          + (cfg_scale - 2.0) * (noise_pred_humo_audio_uncond[0] - noise_pred_uncond))
                             return noise_pred, [cache_state_cond, cache_state_uncond, cache_state_humo]
                         #phantom
                         if use_phantom and not math.isclose(phantom_cfg_scale[idx], 1.0):
                             noise_pred_phantom, cache_state_phantom = transformer(
-                            [z], context=negative_embeds, clip_fea=clip_fea_neg if clip_fea_neg is not None else clip_fea,
-                            y=[image_cond_input] if image_cond_input is not None else None, 
-                            is_uncond=True, current_step_percentage=current_step_percentage,
-                            pred_id=cache_state[2] if cache_state else None,
-                            vace_data=None,
-                            **base_params
-                        )
-                            noise_pred_phantom = noise_pred_phantom[0].to(intermediate_device)
-                            
-                            noise_pred = noise_pred_uncond + phantom_cfg_scale[idx] * (noise_pred_phantom - noise_pred_uncond) + cfg_scale * (noise_pred_cond - noise_pred_phantom)
+                            context=negative_embeds, pred_id=cache_state[2] if cache_state else None, vace_data=None,
+                            **base_params)
+
+                            noise_pred = (noise_pred_uncond + phantom_cfg_scale[idx] * (noise_pred_phantom[0] - noise_pred_uncond)
+                                          + cfg_scale * (noise_pred_cond - noise_pred_phantom[0]))
                             return noise_pred, [cache_state_cond, cache_state_uncond, cache_state_phantom]
-                        #fantasytalking
-                        if fantasytalking_embeds is not None:
+                        #audio cfg (fantasytalking and multitalk)
+                        if (fantasytalking_embeds is not None or multitalk_audio_embedding is not None):
                             if not math.isclose(audio_cfg_scale[idx], 1.0):
                                 if cache_state is not None and len(cache_state) != 3:
                                     cache_state.append(None)
-                                base_params['audio_proj'] = None
+                                
+                                # Set audio parameters to None/zeros based on type
+                                if fantasytalking_embeds is not None:
+                                    base_params['audio_proj'] = None
+                                    audio_context = positive_embeds
+                                else:  # multitalk
+                                    base_params['multitalk_audio'] = torch.zeros_like(multitalk_audio_input)[-1:]
+                                    audio_context = negative_embeds
+                                
                                 noise_pred_no_audio, cache_state_audio = transformer(
-                                    [z], context=positive_embeds, y=[image_cond_input] if image_cond_input is not None else None,
-                                    clip_fea=clip_fea, is_uncond=False, current_step_percentage=current_step_percentage,
+                                    context=audio_context, is_uncond=False,
                                     pred_id=cache_state[2] if cache_state else None,
                                     vace_data=vace_data,
-                                    **base_params
-                                )
-                                noise_pred_no_audio = noise_pred_no_audio[0].to(intermediate_device)
-                                noise_pred = (
-                                    noise_pred_uncond
-                                    + cfg_scale * (noise_pred_no_audio - noise_pred_uncond)
-                                    + audio_cfg_scale[idx] * (noise_pred_cond - noise_pred_no_audio)
-                                    )
-                                return noise_pred, [cache_state_cond, cache_state_uncond, cache_state_audio]
-                        elif multitalk_audio_embedding is not None:
-                            if not math.isclose(audio_cfg_scale[idx], 1.0):
-                                if cache_state is not None and len(cache_state) != 3:
-                                    cache_state.append(None)
-                                base_params['multitalk_audio'] = torch.zeros_like(multitalk_audio_input)[-1:]
-                                noise_pred_no_audio, cache_state_audio = transformer(
-                                    [z], context=negative_embeds, y=[image_cond_input] if image_cond_input is not None else None,
-                                    clip_fea=clip_fea, is_uncond=False, current_step_percentage=current_step_percentage,
-                                    pred_id=cache_state[2] if cache_state else None,
-                                    vace_data=vace_data,
-                                    **base_params
-                                )
-                                noise_pred_no_audio = noise_pred_no_audio[0].to(intermediate_device)
-                                noise_pred = (
-                                    noise_pred_no_audio
-                                    + cfg_scale * (noise_pred_cond - noise_pred_uncond)
-                                    + audio_cfg_scale[idx] * (noise_pred_uncond - noise_pred_no_audio)
-                                    )
+                                    **base_params)
+
+                                noise_pred = (noise_pred_uncond
+                                    + cfg_scale * (noise_pred_no_audio[0] - noise_pred_uncond)
+                                    + audio_cfg_scale[idx] * (noise_pred_cond - noise_pred_no_audio[0]))
                                 return noise_pred, [cache_state_cond, cache_state_uncond, cache_state_audio]
 
                     #batched
                     else:
+                        base_params['z'] = [z] * 2
+                        base_params['y'] = [image_cond_input] * 2 if image_cond_input is not None else None
+                        base_params['clip_fea'] = torch.cat([clip_fea, clip_fea], dim=0)
                         cache_state_uncond = None
                         [noise_pred_cond, noise_pred_uncond], cache_state_cond = transformer(
-                            [z] + [z], context=positive_embeds + negative_embeds, 
-                            y=[image_cond_input] + [image_cond_input] if image_cond_input is not None else None,
-                            clip_fea=clip_fea.repeat(2,1,1), is_uncond=False, current_step_percentage=current_step_percentage,
+                            context=positive_embeds + negative_embeds, is_uncond=False,
                             pred_id=cache_state[0] if cache_state else None,
                             **base_params
                         )
@@ -2978,7 +2939,6 @@ class WanVideoSampler:
                         noise_pred_uncond.view(batch_size, -1)
                     ).view(batch_size, 1, 1, 1)
                     
-                
                 noise_pred_uncond_scaled = noise_pred_uncond * alpha
 
                 if use_tangential:
@@ -2991,18 +2951,12 @@ class WanVideoSampler:
 
                 #https://github.com/WikiChao/FreSca
                 if use_fresca:
-                    filtered_cond = fourier_filter(
-                        noise_pred_cond - noise_pred_uncond,
-                        scale_low=fresca_scale_low,
-                        scale_high=fresca_scale_high,
-                        freq_cutoff=fresca_freq_cutoff,
-                    )
+                    filtered_cond = fourier_filter(noise_pred_cond - noise_pred_uncond, fresca_scale_low, fresca_scale_high, fresca_freq_cutoff)
                     noise_pred = noise_pred_uncond_scaled + cfg_scale * filtered_cond * alpha
                 else:
                     noise_pred = noise_pred_uncond_scaled + cfg_scale * (noise_pred_cond - noise_pred_uncond_scaled)
                 del noise_pred_uncond_scaled, noise_pred_cond, noise_pred_uncond
                 
-
                 return noise_pred, [cache_state_cond, cache_state_uncond]
 
         if args.preview_method in [LatentPreviewMethod.Auto, LatentPreviewMethod.Latent2RGB]: #default for latent2rgb
