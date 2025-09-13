@@ -14,7 +14,6 @@ except:
 
 from .attention import attention
 import numpy as np
-from copy import deepcopy
 from tqdm import tqdm
 import gc
 
@@ -25,10 +24,7 @@ from ...echoshot.echoshot import rope_apply_z, rope_apply_c, rope_apply_echoshot
 
 from ...MTV.mtv import apply_rotary_emb
 
-#from .s2v.motioner import MotionerTransformers, FramePackMotioner, rope_precompute
-
-#from comfy.ldm.wan.model import FramePackMotioner
-class FramePackMotioner(nn.Module):
+class FramePackMotioner(nn.Module):#from comfy.ldm.wan.model
     def __init__(
             self,
             inner_dim=1024,
